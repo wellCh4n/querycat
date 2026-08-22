@@ -1,0 +1,140 @@
+package io.querycat
+
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.SQLException
+
+class QueryCatEndToEndTest {
+
+  companion object {
+    lateinit var connection: Connection
+    lateinit var pageUrl: String
+
+    @BeforeAll @JvmStatic fun setUp() {
+      val tempDir = Files.createTempDirectory("querycat-test")
+      tempDir.toFile().deleteOnExit()
+      val html = """
+        <!doctype html>
+        <html>
+        <head><meta charset="utf-8"><title>demo</title></head>
+        <body>
+          <div id="bbb">container</div>
+          <p class="aaa zzz">multi class paragraph</p>
+          <p class="aaa">single class paragraph</p>
+          <p class="ccc">other paragraph</p>
+          <a class="news-link" href="/news">新闻</a>
+          <a href="https://example.com/more">more</a>
+          <span id="solo">standalone</span>
+        </body>
+        </html>
+      """.trimIndent()
+      val file = tempDir.resolve("page.html")
+      Files.writeString(file, html, StandardCharsets.UTF_8)
+      pageUrl = file.toUri().toString() // file:///...
+
+      Class.forName("io.querycat.jdbc.QueryCatDriver")
+      connection = DriverManager.getConnection("jdbc:querycat:")
+    }
+
+    @AfterAll @JvmStatic fun tearDown() {
+      connection.close()
+    }
+  }
+
+  private fun query(sql: String, columns: Int): List<Array<String?>> =
+    connection.createStatement().use { stmt ->
+      stmt.executeQuery(sql).use { rs ->
+        val rows = mutableListOf<Array<String?>>()
+        while (rs.next()) {
+          rows.add(Array(columns) { rs.getString(it + 1) })
+        }
+        rows
+      }
+    }
+
+  @Test fun selectAllReturnsEveryElement() {
+    val rows = query("SELECT tag FROM `$pageUrl`", 1)
+    assertEquals(13, rows.size)
+  }
+
+  @Test fun classOrIdMatchesCssSemantics() {
+    val rows = query(
+      "SELECT tag, text FROM `$pageUrl` WHERE class = 'aaa' OR id = 'bbb'", 2)
+    // class="aaa zzz" must match too (CSS contains semantics)
+    assertEquals(3, rows.size)
+    assertTrue(rows.any { it[1] == "multi class paragraph" })
+    assertTrue(rows.any { it[1] == "single class paragraph" })
+    assertTrue(rows.any { it[1] == "container" })
+  }
+
+  @Test fun classInMatchesAnyListedClass() {
+    val rows = query("SELECT text FROM `$pageUrl` WHERE class IN ('aaa', 'ccc')", 1)
+    assertEquals(3, rows.size)
+  }
+
+  @Test fun idInWorks() {
+    val rows = query("SELECT tag FROM `$pageUrl` WHERE id IN ('bbb', 'solo')", 1)
+    assertEquals(2, rows.size)
+  }
+
+  @Test fun chineseLiteralAndLinkExtraction() {
+    val rows = query(
+      "SELECT tag, text, href FROM `$pageUrl` WHERE tag = 'a' AND text = '新闻'", 3)
+    assertEquals(1, rows.size)
+    assertEquals("a", rows[0][0])
+    assertTrue(rows[0][2]!!.endsWith("/news"), rows[0][2])
+  }
+
+  @Test fun orderByAndLimit() {
+    val rows = query("SELECT tag FROM `$pageUrl` WHERE tag = 'p' ORDER BY text LIMIT 2", 1)
+    assertEquals(2, rows.size)
+  }
+
+  @Test fun aggregationWorks() {
+    val rows = query(
+      "SELECT tag, COUNT(*) FROM `$pageUrl` GROUP BY tag HAVING COUNT(*) > 1", 2)
+    // p ×3, a ×2
+    assertEquals(2, rows.size)
+  }
+
+  @Test fun posReflectsDocumentOrderAndSupportsOrderBy() {
+    val asc = query("SELECT pos, tag FROM `$pageUrl` WHERE tag = 'p'", 2)
+    assertEquals(3, asc.size)
+    // default scan order is document order, pos strictly increasing
+    assertTrue(asc[0][0]!!.toInt() < asc[1][0]!!.toInt())
+    assertTrue(asc[1][0]!!.toInt() < asc[2][0]!!.toInt())
+
+    val desc = query("SELECT pos FROM `$pageUrl` WHERE tag = 'p' ORDER BY pos DESC", 1)
+    assertEquals(asc[2][0], desc[0][0])
+    assertEquals(asc[0][0], desc[2][0])
+  }
+
+  @Test fun setStatementsWorkLikeSessionVariables() {
+    connection.createStatement().use { stmt ->
+      stmt.execute("SET timeout = 30000")
+      stmt.execute("SET useragent = 'querycat-test/1.0'")
+      stmt.execute("SET proxy = ''") // clear, no proxy in tests
+      // unknown variable surfaces as SQLException
+      assertThrows(SQLException::class.java) { stmt.execute("SET bogus = 'x'") }
+    }
+    // queries still work after SET (cache was cleared, page re-fetched)
+    val rows = query("SELECT tag FROM `$pageUrl` WHERE id = 'bbb'", 1)
+    assertEquals(1, rows.size)
+  }
+
+  @Test fun explicitHasClassFunctionIsAvailable() {
+    val rows = query("SELECT text FROM `$pageUrl` WHERE has_class(class, 'zzz')", 1)
+    assertEquals(1, rows.size)
+    assertEquals("multi class paragraph", rows[0][0])
+  }
+}
