@@ -36,7 +36,7 @@ mvn package          # produces target/querycat-0.1.0.jar (executable fat jar)
 # one-shot (note: backticks must be escaped inside double quotes in the shell)
 ./querycat "SELECT tag, text FROM \`https://www.baidu.com\` WHERE class = 'mnav'"
 
-# interactive REPL (statements end with ';', quit with 'exit;')
+# interactive REPL (line editing/history; statements end with ';', quit with 'exit;')
 ./querycat
 
 # do not truncate long cells

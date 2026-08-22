@@ -1,8 +1,10 @@
 package io.querycat
 
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.nio.charset.StandardCharsets
+import org.jline.reader.EndOfFileException
+import org.jline.reader.LineReaderBuilder
+import org.jline.reader.UserInterruptException
+import org.jline.terminal.TerminalBuilder
+
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
@@ -54,32 +56,40 @@ object Main {
 
   private fun repl(conn: Connection, full: Boolean) {
     println("querycat — SQL over web pages. End statements with ';'. Type 'exit;' to quit.")
-    val reader = BufferedReader(InputStreamReader(System.`in`, StandardCharsets.UTF_8))
-    val buffer = StringBuilder()
-    print("querycat> ")
-    System.out.flush()
-    var line: String?
-    while (reader.readLine().also { line = it } != null) {
-      buffer.append(line).append('\n')
-      if (line!!.trim().endsWith(";")) {
-        val sql = buffer.toString().trim()
-        buffer.setLength(0)
-        val bare = sql.replace(Regex(";+\\s*$"), "").trim()
-        if (bare.equals("exit", ignoreCase = true) || bare.equals("quit", ignoreCase = true)) {
+    TerminalBuilder.builder().system(true).build().use { terminal ->
+      val reader = LineReaderBuilder.builder()
+        .appName("querycat")
+        .terminal(terminal)
+        .build()
+      val buffer = StringBuilder()
+      while (true) {
+        val prompt = if (buffer.isEmpty()) "querycat> " else "       -> "
+        val line = try {
+          reader.readLine(prompt)
+        } catch (_: UserInterruptException) {
+          buffer.setLength(0)
+          continue
+        } catch (_: EndOfFileException) {
           return
         }
-        if (bare.isNotEmpty()) {
-          try {
-            run(conn, sql, full)
-          } catch (e: SQLException) {
-            System.err.println("Error: ${rootMessage(e)}")
+
+        buffer.append(line).append('\n')
+        if (line.trim().endsWith(";")) {
+          val sql = buffer.toString().trim()
+          buffer.setLength(0)
+          val bare = sql.replace(Regex(";+\\s*$"), "").trim()
+          if (bare.equals("exit", ignoreCase = true) || bare.equals("quit", ignoreCase = true)) {
+            return
+          }
+          if (bare.isNotEmpty()) {
+            try {
+              run(conn, sql, full)
+            } catch (e: SQLException) {
+              System.err.println("Error: ${rootMessage(e)}")
+            }
           }
         }
-        print("querycat> ")
-      } else {
-        print("       -> ")
       }
-      System.out.flush()
     }
   }
 
