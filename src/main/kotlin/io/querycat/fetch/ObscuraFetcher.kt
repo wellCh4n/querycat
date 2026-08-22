@@ -25,7 +25,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.io.path.isExecutable
+import kotlin.concurrent.withLock
 
 /**
  * Renders pages in [Obscura](https://github.com/h4ckf0r0day/obscura),
@@ -47,9 +49,9 @@ class ObscuraFetcher : PageFetcher {
     private val MAPPER = ObjectMapper()
 
     private var client: CdpClient? = null
+    private val clientLock = ReentrantLock()
 
-    @Synchronized
-    private fun client(): CdpClient {
+    private fun client(): CdpClient = clientLock.withLock {
       client?.let { return it }
       val binary = resolveBinary()
       val port = freePort()
@@ -67,7 +69,7 @@ class ObscuraFetcher : PageFetcher {
           process.destroy()
         }
       })
-      return c
+      c
     }
 
     /** The browser-level CDP endpoint, discovered via `/json/version`. */
@@ -163,7 +165,6 @@ class ObscuraFetcher : PageFetcher {
     }
   }
 
-  @Synchronized
   override fun fetch(url: String, options: FetchOptions): Document {
     val cdp = client()
     val timeout = options.timeoutMillis.toLong()

@@ -105,6 +105,8 @@ class QueryCatDriver : Driver {
         "execute", "executeQuery", "executeUpdate", "executeLargeUpdate",
         "addBatch")
 
+      private val PREFETCH_METHODS = SQL_METHODS - "nativeSQL"
+
       /** URL-shaped table names in rewritten SQL, e.g. `` `https://...` ``. */
       private val URL_TABLE: Pattern =
         Pattern.compile("`((?:https?://|file:)[^`]+)`")
@@ -145,8 +147,20 @@ class QueryCatDriver : Driver {
           // Calcite snapshots the schema per query and only sees enumerated
           // table names, so URL tables must be registered before execution.
           val m = URL_TABLE.matcher(rewritten)
+          val urls = linkedSetOf<String>()
           while (m.find()) {
-            webSchema.getTable(m.group(1))
+            val table = m.group(1)
+            urls.add(table)
+            webSchema.getTable(table)
+          }
+          if (method.name in PREFETCH_METHODS && urls.size > 1
+            && webSchema.options.threads > 1
+            && !rewritten.trimStart().startsWith("EXPLAIN", ignoreCase = true)) {
+            try {
+              webSchema.prefetch(urls)
+            } catch (e: Exception) {
+              throw SQLException(e.message, e)
+            }
           }
           args[0] = rewritten
         }

@@ -10,10 +10,12 @@ import java.util.Locale
  * SET useragent = 'curl/8.0';
  * SET timeout = 30000;            -- milliseconds
  * SET render = 'browser';         -- 'http' (default) or 'browser'
+ * SET threads = 4;                -- maximum concurrent page fetches
  * ```
  *
  * Initial values come from the `querycat.proxy`, `querycat.userAgent`,
- * `querycat.timeout` and `querycat.render` system properties when present.
+ * `querycat.timeout`, `querycat.render` and `querycat.threads` system
+ * properties when present.
  * Standard JVM proxy properties (`https.proxyHost` etc.) are also honored by
  * the underlying HTTP client without any querycat configuration.
  */
@@ -24,6 +26,7 @@ class FetchOptions {
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36"
     const val DEFAULT_TIMEOUT_MILLIS: Int = 20_000
+    const val DEFAULT_THREADS: Int = 1
   }
 
   @Volatile var userAgent: String = DEFAULT_USER_AGENT
@@ -44,17 +47,22 @@ class FetchOptions {
   @Volatile var render: String = "http"
     private set
 
+  /** Maximum number of pages fetched concurrently within one query. */
+  @Volatile var threads: Int = DEFAULT_THREADS
+    private set
+
   init {
     System.getProperty("querycat.userAgent")?.let { userAgent = it }
     System.getProperty("querycat.timeout")?.let { timeoutMillis = it.trim().toInt() }
     System.getProperty("querycat.proxy")?.let { setProxy(it) }
     System.getProperty("querycat.render")?.let { set("render", it) }
+    System.getProperty("querycat.threads")?.let { set("threads", it) }
   }
 
   /**
    * Applies a `SET key = value` assignment. Recognized keys
    * (case-insensitive): `proxy`, `useragent` / `user_agent`, `timeout`,
-   * `render`. A null/empty value resets the key to its default.
+   * `render`, `threads`. A null/empty value resets the key to its default.
    *
    * @throws IllegalArgumentException on unknown keys or malformed values
    */
@@ -79,8 +87,13 @@ class FetchOptions {
         }
         render = mode
       }
+      "threads" -> {
+        val count = if (empty) DEFAULT_THREADS else value!!.trim().toInt()
+        require(count > 0) { "threads must be greater than zero, got: $value" }
+        threads = count
+      }
       else -> throw IllegalArgumentException(
-        "Unknown variable '$key'; supported: proxy, useragent, timeout, render")
+        "Unknown variable '$key'; supported: proxy, useragent, timeout, render, threads")
     }
   }
 

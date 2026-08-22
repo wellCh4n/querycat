@@ -28,6 +28,14 @@ class WebSchema : Schema {
     return cache.computeIfAbsent(name) { url -> PageTable(url, options) }
   }
 
+  /** Fetches registered URL tables before Calcite scans them. */
+  internal fun prefetch(names: Collection<String>) {
+    val tasks = names.distinct().mapNotNull { name ->
+      (getTable(name) as? PageTable)?.let { table -> { table.prefetch() } }
+    }
+    FetchScheduler.run(tasks, options.threads)
+  }
+
   private fun isUrl(name: String): Boolean =
     name.startsWith("http://") || name.startsWith("https://") || name.startsWith("file:")
 

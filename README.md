@@ -24,6 +24,8 @@ SELECT tag, text, href FROM `https://www.baidu.com` WHERE tag = 'a' LIMIT 8;
 
 ## Build
 
+JDK 21 or newer is required.
+
 ```sh
 mvn package          # produces target/querycat-0.1.0.jar (executable fat jar)
 ```
@@ -63,12 +65,26 @@ Maven coordinates: `io.querycat:querycat:0.1.0` (available locally after
 MySQL-style `SET` statements configure how pages are fetched (per connection,
 usable over JDBC and in the REPL):
 
+| Variable | Values | Default | Description |
+| --- | --- | --- | --- |
+| `proxy` | `host:port` or `http://host:port` | no proxy | HTTP proxy used for page fetches |
+| `useragent` / `user_agent` | any string | Chrome-compatible User-Agent | HTTP `User-Agent` header |
+| `timeout` | integer milliseconds | `20000` | timeout for fetching or rendering a page |
+| `render` | `http` or `browser` | `http` | raw HTTP parsing or JavaScript-capable browser rendering |
+| `threads` | positive integer | `1` | maximum pages fetched concurrently within one query |
+
 ```sql
 SET proxy = '127.0.0.1:7890';   -- HTTP proxy (host:port), '' or NULL to clear
 SET useragent = 'curl/8.0';     -- request User-Agent
 SET timeout = 30000;            -- fetch timeout in milliseconds
-SET render = 'browser';         -- 'http' (default) | 'browser' | 'obscura'
+SET render = 'browser';         -- 'http' (default) or 'browser'
+SET threads = 4;                -- maximum concurrent page fetches (default: 1)
 ```
+
+Variable names are case-insensitive. Setting any variable to `''` or `NULL`
+restores its default value. `threads` bounds concurrent page fetching when a
+single statement references multiple URLs; it does not parallelize Calcite's
+JOIN, filter, aggregation, or other relational operators.
 
 Rendering modes:
 
@@ -86,7 +102,7 @@ Rendering modes:
 Changing a variable clears the page cache, so the next query re-fetches with
 the new settings. Initial values can also be supplied via JVM system
 properties `querycat.proxy`, `querycat.userAgent`, `querycat.timeout`,
-`querycat.render`;
+`querycat.render`, and `querycat.threads`;
 standard JVM proxy properties (`https.proxyHost` etc.) are honored too.
 
 Note: `SET name = value` is not ISO-standard SQL and Calcite's engine has no
@@ -130,8 +146,13 @@ WHERE a.tag = 'a' AND b.tag = 'a';
 
 ## Implementation notes
 
+- The CLI runs each SQL statement on its own virtual thread. JDBC remains a
+  synchronous API. `SET threads = N` enables bounded parallel prefetching when
+  one statement references multiple pages; Calcite consumes the cached pages.
 - `WebSchema` resolves URL-shaped table names dynamically into `PageTable`
-  instances (fetched with jsoup, cached per connection).
+  instances. The parsed document is fetched with jsoup and cached per
+  connection; supported predicates and requested columns are pushed into the
+  DOM scan, while unsupported predicates remain in Calcite's execution plan.
 - `SqlRewriter` parses the statement into an AST, rewrites equality/IN
   predicates on `class` into `HAS_CLASS(...)` (effective at any nesting
   depth inside AND/OR/NOT), and unparses the result for Calcite to execute.

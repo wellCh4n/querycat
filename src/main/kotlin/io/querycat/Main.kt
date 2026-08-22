@@ -8,6 +8,10 @@ import java.sql.DriverManager
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Statement
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.ThreadFactory
 import kotlin.system.exitProcess
 
 /**
@@ -22,6 +26,8 @@ import kotlin.system.exitProcess
 object Main {
 
   private const val MAX_CELL_WIDTH = 60
+  private val QUERY_THREAD_FACTORY: ThreadFactory =
+    Thread.ofVirtual().name("querycat-query-", 0).factory()
 
   @JvmStatic
   fun main(args: Array<String>) {
@@ -78,6 +84,23 @@ object Main {
   }
 
   private fun run(conn: Connection, sql: String, full: Boolean) {
+    runOnVirtualThread { execute(conn, sql, full) }
+  }
+
+  internal fun <T> runOnVirtualThread(block: () -> T): T {
+    val task = FutureTask(Callable { block() })
+    QUERY_THREAD_FACTORY.newThread(task).start()
+    return try {
+      task.get()
+    } catch (e: InterruptedException) {
+      Thread.currentThread().interrupt()
+      throw e
+    } catch (e: ExecutionException) {
+      throw e.cause ?: e
+    }
+  }
+
+  private fun execute(conn: Connection, sql: String, full: Boolean) {
     val start = System.nanoTime()
     conn.createStatement().use { stmt ->
       if (sql.matches(Regex("(?is)^\\s*SET\\s+.*"))) {

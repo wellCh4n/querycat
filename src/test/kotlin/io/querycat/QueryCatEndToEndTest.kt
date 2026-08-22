@@ -19,6 +19,7 @@ class QueryCatEndToEndTest {
   companion object {
     lateinit var connection: Connection
     lateinit var pageUrl: String
+    lateinit var secondPageUrl: String
 
     @BeforeAll @JvmStatic fun setUp() {
       val tempDir = Files.createTempDirectory("querycat-test")
@@ -41,6 +42,9 @@ class QueryCatEndToEndTest {
       val file = tempDir.resolve("page.html")
       Files.writeString(file, html, StandardCharsets.UTF_8)
       pageUrl = file.toUri().toString() // file:///...
+      val secondFile = tempDir.resolve("second-page.html")
+      Files.writeString(secondFile, "<html><body><p>second</p></body></html>", StandardCharsets.UTF_8)
+      secondPageUrl = secondFile.toUri().toString()
 
       Class.forName("io.querycat.jdbc.QueryCatDriver")
       connection = DriverManager.getConnection("jdbc:querycat:")
@@ -87,6 +91,21 @@ class QueryCatEndToEndTest {
     assertEquals(2, rows.size)
   }
 
+  @Test fun unsupportedFilterFallsBackToCalcite() {
+    val rows = query("SELECT tag FROM `$pageUrl` WHERE text LIKE '%paragraph'", 1)
+
+    assertEquals(3, rows.size)
+  }
+
+  @Test fun explainShowsFilterAndProjectionPushdown() {
+    val plan = query(
+      "EXPLAIN PLAN FOR SELECT tag FROM `$pageUrl` WHERE id = 'bbb'", 1).single()[0]!!
+
+    assertTrue(plan.contains("BindableTableScan"), plan)
+    assertTrue(plan.contains("filters=[[=(\$2, 'bbb')]]"), plan)
+    assertTrue(plan.contains("projects=[[1]]"), plan)
+  }
+
   @Test fun chineseLiteralAndLinkExtraction() {
     val rows = query(
       "SELECT tag, text, href FROM `$pageUrl` WHERE tag = 'a' AND text = '新闻'", 3)
@@ -123,6 +142,7 @@ class QueryCatEndToEndTest {
     connection.createStatement().use { stmt ->
       stmt.execute("SET timeout = 30000")
       stmt.execute("SET useragent = 'querycat-test/1.0'")
+      stmt.execute("SET threads = 2")
       stmt.execute("SET proxy = ''") // clear, no proxy in tests
       // unknown variable surfaces as SQLException
       assertThrows(SQLException::class.java) { stmt.execute("SET bogus = 'x'") }
@@ -136,5 +156,13 @@ class QueryCatEndToEndTest {
     val rows = query("SELECT text FROM `$pageUrl` WHERE has_class(class, 'zzz')", 1)
     assertEquals(1, rows.size)
     assertEquals("multi class paragraph", rows[0][0])
+  }
+
+  @Test fun threadLimitSupportsMultiPageQueries() {
+    connection.createStatement().use { it.execute("SET threads = 2") }
+
+    val rows = query(
+      "SELECT COUNT(*) FROM `$pageUrl` a JOIN `$secondPageUrl` b ON a.tag = b.tag", 1)
+    assertTrue(rows.single()[0]!!.toInt() > 0)
   }
 }

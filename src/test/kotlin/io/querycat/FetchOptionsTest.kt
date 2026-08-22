@@ -11,6 +11,7 @@ class FetchOptionsTest {
     val o = FetchOptions()
     assertEquals(FetchOptions.DEFAULT_USER_AGENT, o.userAgent)
     assertEquals(FetchOptions.DEFAULT_TIMEOUT_MILLIS, o.timeoutMillis)
+    assertEquals(FetchOptions.DEFAULT_THREADS, o.threads)
     assertNull(o.proxyHost)
   }
 
@@ -53,6 +54,16 @@ class FetchOptionsTest {
     o.set("render", "")
     assertEquals("http", o.render)
     assertThrows(IllegalArgumentException::class.java) { o.set("render", "magic") }
+  }
+
+  @Test fun threadLimit() {
+    val o = FetchOptions()
+    o.set("threads", "4")
+    assertEquals(4, o.threads)
+    o.set("threads", "")
+    assertEquals(FetchOptions.DEFAULT_THREADS, o.threads)
+    assertThrows(IllegalArgumentException::class.java) { o.set("threads", "0") }
+    assertThrows(IllegalArgumentException::class.java) { o.set("threads", "many") }
   }
 
   @Test fun unknownKeyRejected() {
