@@ -24,6 +24,7 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.io.path.isExecutable
@@ -178,6 +179,15 @@ class ObscuraFetcher : PageFetcher {
       cdp.send(Navigate(url), sessionId, timeout)
       loaded.get(timeout, TimeUnit.MILLISECONDS)
 
+      options.waitFor?.let { selector ->
+        waitForSelector(
+          cdp,
+          sessionId,
+          selector,
+          options.waitTimeoutMillis?.toLong() ?: timeout,
+          timeout)
+      }
+
       // CSR pages may keep mutating the DOM after the load event; poll until
       // the serialized DOM is stable (or the budget runs out).
       var html = outerHtml(cdp, sessionId, timeout)
@@ -198,4 +208,30 @@ class ObscuraFetcher : PageFetcher {
 
   private fun outerHtml(cdp: CdpClient, sessionId: String, timeout: Long): String =
     cdp.send(Evaluate("document.documentElement.outerHTML"), sessionId, timeout)
+
+  private fun waitForSelector(
+    cdp: CdpClient,
+    sessionId: String,
+    selector: String,
+    waitTimeout: Long,
+    commandTimeout: Long,
+  ) {
+    val quotedSelector = MAPPER.writeValueAsString(selector)
+    val expression = "document.querySelector($quotedSelector) !== null"
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitTimeout)
+    while (true) {
+      if (cdp.send(Evaluate(expression), sessionId, commandTimeout) == "true") {
+        return
+      }
+      val remainingNanos = deadline - System.nanoTime()
+      if (remainingNanos <= 0) {
+        throw TimeoutException(
+          "Timed out after $waitTimeout ms waiting for CSS selector: $selector")
+      }
+      val sleepMillis = minOf(
+        100L,
+        maxOf(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)))
+      Thread.sleep(sleepMillis)
+    }
+  }
 }

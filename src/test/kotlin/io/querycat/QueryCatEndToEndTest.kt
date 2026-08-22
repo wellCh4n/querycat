@@ -143,6 +143,12 @@ class QueryCatEndToEndTest {
       stmt.execute("SET timeout = 30000")
       stmt.execute("SET useragent = 'querycat-test/1.0'")
       stmt.execute("SET threads = 2")
+      stmt.execute("SET headers = '{\"X-Test\":\"yes\"}'")
+      stmt.execute("SET cookies = '{\"session\":\"abc\"}'")
+      stmt.execute("SET max_body_size = 10485760")
+      stmt.execute("SET follow_redirects = true")
+      stmt.execute("SET wait_for = ''")
+      stmt.execute("SET wait_timeout = NULL")
       stmt.execute("SET proxy = ''") // clear, no proxy in tests
       // unknown variable surfaces as SQLException
       assertThrows(SQLException::class.java) { stmt.execute("SET bogus = 'x'") }
@@ -164,5 +170,64 @@ class QueryCatEndToEndTest {
     val rows = query(
       "SELECT COUNT(*) FROM `$pageUrl` a JOIN `$secondPageUrl` b ON a.tag = b.tag", 1)
     assertTrue(rows.single()[0]!!.toInt() > 0)
+  }
+
+  @Test fun cacheCanBeRefreshedClearedAndDisabled() {
+    val file = Files.createTempFile("querycat-cache", ".html")
+    file.toFile().deleteOnExit()
+    val url = file.toUri().toString()
+    fun writeTitle(title: String) {
+      Files.writeString(file, "<html><head><title>$title</title></head></html>")
+    }
+    fun readTitle(conn: Connection): String =
+      conn.createStatement().use { statement ->
+        statement.executeQuery("SELECT text FROM `$url` WHERE tag = 'title'").use { result ->
+          assertTrue(result.next())
+          result.getString(1)
+        }
+      }
+
+    DriverManager.getConnection("jdbc:querycat:").use { conn ->
+      writeTitle("one")
+      assertEquals("one", readTitle(conn))
+      writeTitle("two")
+      assertEquals("one", readTitle(conn))
+
+      conn.createStatement().use { it.execute("REFRESH `$url`") }
+      assertEquals("two", readTitle(conn))
+      writeTitle("three")
+      conn.createStatement().use { it.execute("CLEAR CACHE") }
+      assertEquals("three", readTitle(conn))
+
+      conn.createStatement().use { it.execute("SET cache_ttl = 0") }
+      writeTitle("four")
+      assertEquals("four", readTitle(conn))
+      writeTitle("five")
+      assertEquals("five", readTitle(conn))
+
+      conn.prepareStatement("SELECT text FROM `$url` WHERE tag = 'title'").use { statement ->
+        assertEquals("five", statement.executeQuery().use { result ->
+          assertTrue(result.next())
+          result.getString(1)
+        })
+        writeTitle("six")
+        assertEquals("six", statement.executeQuery().use { result ->
+          assertTrue(result.next())
+          result.getString(1)
+        })
+      }
+
+      conn.createStatement().use { it.execute("SET cache_ttl = NULL") }
+      assertEquals("six", readTitle(conn))
+      writeTitle("seven")
+      assertEquals("six", readTitle(conn))
+
+      conn.createStatement().use { it.execute("SET cache_ttl = 1") }
+      assertEquals("seven", readTitle(conn))
+      writeTitle("eight")
+      assertEquals("seven", readTitle(conn))
+      Thread.sleep(1_100)
+      assertEquals("eight", readTitle(conn))
+    }
   }
 }

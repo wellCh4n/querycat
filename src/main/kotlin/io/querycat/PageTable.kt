@@ -44,6 +44,7 @@ class PageTable(
   }
 
   @Volatile private var document: Document? = null
+  @Volatile private var loadedAtNanos: Long = 0
   private val loadLock = ReentrantLock()
 
   override fun getRowType(typeFactory: RelDataTypeFactory): RelDataType {
@@ -92,6 +93,24 @@ class PageTable(
     loadDocument()
   }
 
+  /** Invalidates this table once at a statement boundary when its TTL elapsed. */
+  internal fun invalidateIfExpired(ttlSeconds: Long, nowNanos: Long) = loadLock.withLock {
+    if (document == null) {
+      return@withLock
+    }
+    val expired = ttlSeconds == 0L ||
+      (nowNanos - loadedAtNanos) / 1_000_000_000L >= ttlSeconds
+    if (expired) {
+      document = null
+      loadedAtNanos = 0
+    }
+  }
+
+  internal fun invalidate() = loadLock.withLock {
+    document = null
+    loadedAtNanos = 0
+  }
+
   private fun loadDocument(): Document = loadLock.withLock {
     document?.let { return it }
     val doc = try {
@@ -101,6 +120,7 @@ class PageTable(
       throw RuntimeException("Failed to fetch $url: ${e.message}", e)
     }
     document = doc
+    loadedAtNanos = System.nanoTime()
     doc
   }
 

@@ -27,6 +27,12 @@ thread; JDBC remains synchronous.
 `SET threads = N` controls the maximum number of pages prefetched concurrently
 within one SQL statement (default 1). Fetch workers are virtual threads.
 
+Parsed documents are cached per connection. `SET cache_ttl = N` applies expiry
+at statement boundaries (`0` disables cross-statement reuse); `CLEAR CACHE`
+and `REFRESH` invalidate all documents or one URL. Keep `PageTable` objects alive
+when invalidating documents because prepared Calcite plans retain those table
+instances.
+
 If you hit `NoClassDefFoundError` for an anonymous/nested class after editing, run `mvn clean` — stale incremental output.
 
 ## Architecture: the SQL path
@@ -50,10 +56,13 @@ Other invariants tied to this setup:
 
 `PageFetcher` has two implementations selected by `SET render = 'http' | 'browser'` (`FetchOptions`, per-connection, mutable):
 
-- `HttpFetcher` — jsoup, no JavaScript.
+- `HttpFetcher` — jsoup, no JavaScript. HTTP-only session controls include
+  `headers`, `cookies`, `max_body_size`, and `follow_redirects`.
 - `ObscuraFetcher` — drives [Obscura](https://github.com/h4ckf0r0day/obscura) (lightweight Rust headless browser, real V8). Resolves the binary from `QUERYCAT_OBSCURA` / PATH / one-time GitHub download to `~/.querycat/obscura/`, starts `obscura serve` as a JVM-shared child process, and speaks CDP directly through `fetch/cdp/CdpClient` — a minimal hand-rolled client over the JDK's built-in WebSocket (deliberately no Playwright/Puppeteer; that dependency was removed to cut the jar from 220 MB to 30 MB — don't reintroduce it).
 - CDP commands are one class per command under `fetch/cdp/command/<domain>/`, implementing `CdpCommand<R>` (method name + params + typed result parsing). To add browser capabilities, add a command class; the transport doesn't change.
-- After `Page.loadEventFired`, `ObscuraFetcher` polls `outerHTML` until stable (max 3 s) as a portable substitute for network-idle — CSR pages mutate the DOM after load.
+- After `Page.loadEventFired`, `ObscuraFetcher` optionally waits for the CSS
+  selector in `wait_for`, then polls `outerHTML` until stable (max 3 s) as a
+  portable substitute for network-idle — CSR pages mutate the DOM after load.
 - `Main` calls `exitProcess(0)` at the end deliberately: the Obscura child process/WebSocket threads otherwise keep the JVM alive.
 
 ## Kotlin/Calcite interop notes

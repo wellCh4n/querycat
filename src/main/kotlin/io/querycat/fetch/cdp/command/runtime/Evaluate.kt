@@ -13,6 +13,13 @@ data class Evaluate(val expression: String) : CdpCommand<String> {
     params.put("expression", expression).put("returnByValue", true)
   }
 
-  override fun parse(result: JsonNode): String =
-    result.path("result").path("value").asText()
+  override fun parse(result: JsonNode): String {
+    if (result.has("exceptionDetails")) {
+      val details = result.path("exceptionDetails")
+      val description = details.path("exception").path("description").asText()
+        .ifEmpty { details.path("text").asText("JavaScript evaluation failed") }
+      throw IllegalArgumentException(description)
+    }
+    return result.path("result").path("value").asText()
+  }
 }

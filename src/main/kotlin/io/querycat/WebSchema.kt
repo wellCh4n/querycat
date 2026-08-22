@@ -36,11 +36,27 @@ class WebSchema : Schema {
     FetchScheduler.run(tasks, options.threads)
   }
 
+  /** Applies the cache policy once before a statement starts loading pages. */
+  internal fun beginQuery(names: Collection<String>) {
+    val ttl = options.cacheTtlSeconds ?: return
+    val now = System.nanoTime()
+    names.distinct().forEach { name ->
+      (getTable(name) as? PageTable)?.invalidateIfExpired(ttl, now)
+    }
+  }
+
   private fun isUrl(name: String): Boolean =
     name.startsWith("http://") || name.startsWith("https://") || name.startsWith("file:")
 
-  /** Drops cached pages so the next query re-fetches with current options. */
-  fun clearCache() = cache.clear()
+  /** Drops parsed documents while retaining table objects used by prepared plans. */
+  fun clearCache() {
+    cache.values.forEach { (it as? PageTable)?.invalidate() }
+  }
+
+  /** Invalidates one page so its next scan re-fetches it. */
+  fun refresh(name: String) {
+    (getTable(name) as? PageTable)?.invalidate()
+  }
 
   override fun getTableNames(): Set<String> = cache.keys
 

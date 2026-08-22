@@ -1,6 +1,7 @@
 package io.querycat.fetch
 
 import io.querycat.FetchOptions
+import org.jsoup.Connection
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.File
@@ -13,11 +14,18 @@ class HttpFetcher : PageFetcher {
     if (url.startsWith("file:")) {
       return Jsoup.parse(File(URI.create(url)), null)
     }
+    return connection(url, options).get()
+  }
+
+  internal fun connection(url: String, options: FetchOptions): Connection {
     val connection = Jsoup.connect(url)
       .userAgent(options.userAgent)
       .timeout(options.timeoutMillis)
-      .followRedirects(true)
+      .followRedirects(options.followRedirects)
+      .headers(options.headers)
+      .cookies(options.cookies)
+    options.maxBodySizeBytes?.let { connection.maxBodySize(it) }
     options.proxyHost?.let { connection.proxy(it, options.proxyPort) }
-    return connection.get()
+    return connection
   }
 }

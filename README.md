@@ -72,6 +72,13 @@ usable over JDBC and in the REPL):
 | `timeout` | integer milliseconds | `20000` | timeout for fetching or rendering a page |
 | `render` | `http` or `browser` | `http` | raw HTTP parsing or JavaScript-capable browser rendering |
 | `threads` | positive integer | `1` | maximum pages fetched concurrently within one query |
+| `cache_ttl` | non-negative integer seconds | connection lifetime | cached document lifetime; `0` re-fetches for every statement |
+| `headers` | JSON object of strings | `{}` | additional HTTP-mode request headers |
+| `cookies` | JSON object of strings | `{}` | additional HTTP-mode request cookies |
+| `max_body_size` | non-negative integer bytes | `2097152` | HTTP response limit; `0` means unlimited |
+| `follow_redirects` | `true` or `false` | `true` | whether HTTP mode follows redirects |
+| `wait_for` | CSS selector | none | element Browser mode waits for after page load |
+| `wait_timeout` | positive integer milliseconds | same as `timeout` | Browser CSS selector wait timeout |
 
 ```sql
 SET proxy = '127.0.0.1:7890';   -- HTTP proxy (host:port), '' or NULL to clear
@@ -79,12 +86,37 @@ SET useragent = 'curl/8.0';     -- request User-Agent
 SET timeout = 30000;            -- fetch timeout in milliseconds
 SET render = 'browser';         -- 'http' (default) or 'browser'
 SET threads = 4;                -- maximum concurrent page fetches (default: 1)
+SET cache_ttl = 300;            -- cache parsed pages for five minutes
+SET headers = '{"Authorization":"Bearer token","Accept-Language":"zh-CN"}';
+SET cookies = '{"session":"abc"}';
+SET max_body_size = 10485760;   -- 10 MiB; 0 means unlimited
+SET follow_redirects = false;
+SET wait_for = '.product-list'; -- browser mode only
+SET wait_timeout = 10000;
 ```
 
 Variable names are case-insensitive. Setting any variable to `''` or `NULL`
 restores its default value. `threads` bounds concurrent page fetching when a
 single statement references multiple URLs; it does not parallelize Calcite's
 JOIN, filter, aggregation, or other relational operators.
+
+`headers`, `cookies`, `max_body_size`, and `follow_redirects` apply to HTTP
+mode. Browser mode uses normal browser networking. `wait_for` applies to
+Browser mode: after the load event, querycat waits for the CSS selector and
+then waits for the DOM to become stable before taking its snapshot.
+
+Pages are cached as parsed documents. By default they remain cached for the
+connection lifetime. A positive `cache_ttl` expires them after that many
+seconds, while `0` re-fetches each page once per statement. Cache entries can
+also be invalidated explicitly:
+
+```sql
+CLEAR CACHE;                         -- invalidate every cached page
+REFRESH `https://www.example.com`;   -- invalidate one page
+```
+
+Both commands return immediately; the next query performs the fetch. Changing
+any session variable also invalidates all cached documents.
 
 Rendering modes:
 
@@ -99,10 +131,11 @@ Rendering modes:
   `~/.querycat/obscura/`. querycat starts `obscura serve` as a child
   process and connects to it over CDP.
 
-Changing a variable clears the page cache, so the next query re-fetches with
-the new settings. Initial values can also be supplied via JVM system
-properties `querycat.proxy`, `querycat.userAgent`, `querycat.timeout`,
-`querycat.render`, and `querycat.threads`;
+Initial values can also be supplied via JVM system properties
+`querycat.proxy`, `querycat.userAgent`, `querycat.timeout`, `querycat.render`,
+`querycat.threads`, `querycat.cacheTtl`, `querycat.headers`,
+`querycat.cookies`, `querycat.maxBodySize`, `querycat.followRedirects`,
+`querycat.waitFor`, and `querycat.waitTimeout`;
 standard JVM proxy properties (`https.proxyHost` etc.) are honored too.
 
 Note: `SET name = value` is not ISO-standard SQL and Calcite's engine has no

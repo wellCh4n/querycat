@@ -11,10 +11,12 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.sql.CallableStatement
 import java.sql.Connection
 import java.sql.Driver
 import java.sql.DriverManager
 import java.sql.DriverPropertyInfo
+import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.sql.SQLFeatureNotSupportedException
 import java.sql.Statement
@@ -97,6 +99,8 @@ class QueryCatDriver : Driver {
   private class RewritingHandler(
     private val target: Any,
     private val webSchema: WebSchema,
+    private val preparedUrls: Set<String> = emptySet(),
+    private val preparedExplain: Boolean = false,
   ) : InvocationHandler {
 
     companion object {
@@ -105,7 +109,13 @@ class QueryCatDriver : Driver {
         "execute", "executeQuery", "executeUpdate", "executeLargeUpdate",
         "addBatch")
 
-      private val PREFETCH_METHODS = SQL_METHODS - "nativeSQL"
+      private val DIRECT_EXECUTION_METHODS = setOf(
+        "execute", "executeQuery", "executeUpdate", "executeLargeUpdate")
+
+      private val PREPARE_METHODS = setOf("prepareStatement", "prepareCall")
+
+      private val PREPARED_EXECUTION_METHODS = DIRECT_EXECUTION_METHODS +
+        setOf("executeBatch", "executeLargeBatch")
 
       /** URL-shaped table names in rewritten SQL, e.g. `` `https://...` ``. */
       private val URL_TABLE: Pattern =
@@ -115,6 +125,12 @@ class QueryCatDriver : Driver {
       private val SET_STATEMENT: Pattern =
         Pattern.compile("(?is)^\\s*SET\\s+(\\w+)\\s*=\\s*(?:'([^']*)'|([^\\s;']+))\\s*;?\\s*$")
 
+      private val CLEAR_CACHE: Pattern =
+        Pattern.compile("(?is)^\\s*CLEAR\\s+CACHE\\s*;?\\s*$")
+
+      private val REFRESH: Pattern =
+        Pattern.compile("(?is)^\\s*REFRESH\\s+`((?:https?://|file:)[^`]+)`\\s*;?\\s*$")
+
       fun wrapConnection(connection: Connection, webSchema: WebSchema): Connection =
         Proxy.newProxyInstance(
           QueryCatDriver::class.java.classLoader,
@@ -122,18 +138,53 @@ class QueryCatDriver : Driver {
           RewritingHandler(connection, webSchema)) as Connection
     }
 
-    private fun wrapStatement(statement: Statement): Statement =
-      Proxy.newProxyInstance(
+    private fun wrapStatement(
+      statement: Statement,
+      urls: Set<String> = emptySet(),
+      explain: Boolean = false,
+    ): Statement {
+      val statementInterface = when (statement) {
+        is CallableStatement -> CallableStatement::class.java
+        is PreparedStatement -> PreparedStatement::class.java
+        else -> Statement::class.java
+      }
+      return Proxy.newProxyInstance(
         QueryCatDriver::class.java.classLoader,
-        arrayOf(Statement::class.java),
-        RewritingHandler(statement, webSchema)) as Statement
+        arrayOf(statementInterface),
+        RewritingHandler(statement, webSchema, urls, explain)) as Statement
+    }
+
+    private fun beginQuery(urls: Set<String>, explain: Boolean) {
+      webSchema.beginQuery(urls)
+      if (urls.size > 1 && webSchema.options.threads > 1 && !explain) {
+        try {
+          webSchema.prefetch(urls)
+        } catch (e: Exception) {
+          throw SQLException(e.message, e)
+        }
+      }
+    }
 
     override fun invoke(proxy: Any, method: Method, args: Array<Any?>?): Any? {
+      if ((args == null || args.isEmpty()) && preparedUrls.isNotEmpty()
+        && method.name in PREPARED_EXECUTION_METHODS) {
+        beginQuery(preparedUrls, preparedExplain)
+      }
+
+      var resultPreparedUrls: Set<String>? = null
+      var resultPreparedExplain = false
       if (args != null && args.isNotEmpty() && args[0] is String
         && method.name in SQL_METHODS) {
         val sql = args[0] as String
         val set = SET_STATEMENT.matcher(sql)
-        if (set.matches()) {
+        val refresh = REFRESH.matcher(sql)
+        if (CLEAR_CACHE.matcher(sql).matches()) {
+          webSchema.clearCache()
+          args[0] = "VALUES 1"
+        } else if (refresh.matches()) {
+          webSchema.refresh(refresh.group(1))
+          args[0] = "VALUES 1"
+        } else if (set.matches()) {
           try {
             webSchema.options.set(set.group(1), set.group(2) ?: set.group(3))
           } catch (e: IllegalArgumentException) {
@@ -153,14 +204,12 @@ class QueryCatDriver : Driver {
             urls.add(table)
             webSchema.getTable(table)
           }
-          if (method.name in PREFETCH_METHODS && urls.size > 1
-            && webSchema.options.threads > 1
-            && !rewritten.trimStart().startsWith("EXPLAIN", ignoreCase = true)) {
-            try {
-              webSchema.prefetch(urls)
-            } catch (e: Exception) {
-              throw SQLException(e.message, e)
-            }
+          val explain = rewritten.trimStart().startsWith("EXPLAIN", ignoreCase = true)
+          if (method.name in PREPARE_METHODS) {
+            resultPreparedUrls = urls
+            resultPreparedExplain = explain
+          } else if (method.name in DIRECT_EXECUTION_METHODS) {
+            beginQuery(urls, explain)
           }
           args[0] = rewritten
         }
@@ -170,8 +219,16 @@ class QueryCatDriver : Driver {
       } catch (e: InvocationTargetException) {
         throw e.cause ?: e
       }
-      if (result is Statement && method.name == "createStatement") {
-        return wrapStatement(result)
+      if (result is Statement) {
+        if (method.name == "createStatement") {
+          return wrapStatement(result)
+        }
+        if (method.name in PREPARE_METHODS) {
+          return wrapStatement(
+            result,
+            resultPreparedUrls ?: emptySet(),
+            resultPreparedExplain)
+        }
       }
       return result
     }

@@ -28,6 +28,8 @@ import kotlin.system.exitProcess
 object Main {
 
   private const val MAX_CELL_WIDTH = 60
+  private val CONTROL_STATEMENT =
+    Regex("(?is)^\\s*(?:SET\\b|CLEAR\\s+CACHE\\b|REFRESH\\b).*")
   private val QUERY_THREAD_FACTORY: ThreadFactory =
     Thread.ofVirtual().name("querycat-query-", 0).factory()
 
@@ -113,7 +115,7 @@ object Main {
   private fun execute(conn: Connection, sql: String, full: Boolean) {
     val start = System.nanoTime()
     conn.createStatement().use { stmt ->
-      if (sql.matches(Regex("(?is)^\\s*SET\\s+.*"))) {
+      if (sql.matches(CONTROL_STATEMENT)) {
         stmt.execute(sql)
         println("OK")
         return
